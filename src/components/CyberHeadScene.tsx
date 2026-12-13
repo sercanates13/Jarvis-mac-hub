@@ -553,7 +553,7 @@ export function CyberHeadScene({
         varying vec2 vUvRaw;
         varying float vScatter;
         varying float vVoiceGlow;
-        varying float vRim;
+        varying float vMouseEdge;
 
         vec2 fitAspectUv(vec2 rawUv) {
           vec2 uv = rawUv - 0.5;
@@ -565,17 +565,13 @@ export function CyberHeadScene({
           return uv + 0.5;
         }
 
-        float hash11(float p) {
-          return fract(sin(p * 127.1 + 31.7) * 43758.5453123);
-        }
-
         void main() {
           vec2 mappedUv = fitAspectUv(aUv);
           vUvMapped = mappedUv;
           vUvRaw = aUv;
 
           vec2 clampedUv = clamp(mappedUv, 0.0, 1.0);
-          // Smooth 5-tap broad luma sampling prevents sharp single-pixel highlights from creating spiky vertices
+          // Smooth 5-tap broad luma sampling prevents sharp highlights from creating spiky vertices
           float rTap = 0.018;
           vec3 c0 = texture2D(uMap, clampedUv).rgb;
           vec3 c1 = texture2D(uMap, clamp(clampedUv + vec2(rTap, 0.0), 0.0, 1.0)).rgb;
@@ -583,23 +579,21 @@ export function CyberHeadScene({
           vec3 c3 = texture2D(uMap, clamp(clampedUv + vec2(0.0, rTap), 0.0, 1.0)).rgb;
           vec3 c4 = texture2D(uMap, clamp(clampedUv - vec2(0.0, rTap), 0.0, 1.0)).rgb;
           float smoothLuma = dot((c0 * 2.0 + c1 + c2 + c3 + c4) / 6.0, vec3(0.299, 0.587, 0.114));
-          float rawLuma = dot(c0, vec3(0.299, 0.587, 0.114));
 
-          // Smooth C1-continuous 3D cranial dome + gentle broad facial relief + smooth edge wrap-back
+          // Gentle C1-continuous 3D cranial curvature
           vec2 headNorm = (aUv - vec2(0.5, 0.53)) * vec2(1.42, 1.18);
           float r2 = dot(headNorm, headNorm);
-          float dome = pow(max(0.0, 1.0 - min(1.0, r2 * 0.78)), 1.35);
-          float sphereZ = dome * 0.38;
-          float reliefZ = smoothLuma * 0.11;
-          float edgeWrap = smoothstep(0.28, 0.50, length(aUv - 0.5)) * 0.22;
+          float dome = pow(max(0.0, 1.0 - min(1.0, r2 * 0.72)), 1.35);
+          float sphereZ = dome * 0.28;
+          float reliefZ = smoothLuma * 0.10;
 
           vec3 p = position;
-          float baseZ = sphereZ + reliefZ - edgeWrap - 0.10;
+          float baseZ = sphereZ + reliefZ - 0.10;
           p.z += baseZ;
 
-          // Smooth continuous vocal contour ripple (coherent across adjacent triangles)
+          // Smooth continuous vocal contour ripple
           float vocalWave = sin(aUv.y * 10.0 - uTime * 10.0)
-                          * (uAudio * 0.025 + uVoiceHigh * 0.015);
+                          * (uAudio * 0.02 + uVoiceHigh * 0.012);
           p.z += vocalWave;
 
           // Interactive shard spin around local centroid ONLY when scattered by mouse/click
@@ -617,33 +611,46 @@ export function CyberHeadScene({
 
           p += aOffset;
 
-          // Smooth magnetic cursor relief ripple
+          // Cursor proximity fields (sharp center ripple + outer perimeter dispersion boost)
           float dMouse = distance(p.xy, uMouseLocal);
           float hoverField = exp(-dMouse * dMouse * 4.5) * uHover;
-          p.z += hoverField * 0.06;
+          float mouseEdge = exp(-dMouse * dMouse * 2.0) * uHover;
+          p.z += hoverField * 0.055;
+
+          // Disperse ONLY outer circular boundary shards outward, leaving central face completely intact
+          vec2 relUv = aUv - 0.5;
+          float rDist = length(relUv);
+          float edgeZone = smoothstep(0.26, 0.48, rDist);
+          if (edgeZone > 0.001) {
+            vec2 outDir = rDist > 0.001 ? relUv / rDist : vec2(0.0, 1.0);
+            float edgeDrift = edgeZone * (0.045 + uAudio * 0.13 + uVoiceHigh * 0.06 + uPulse * 0.16 + mouseEdge * 0.11) * (0.55 + aSeed.y * 0.65);
+            p.xy += outDir * edgeDrift;
+            p.z += (sin(aSeed.x + uTime * 2.4) * 0.032 + aSeed.z * 0.022) * edgeZone * (1.0 + uAudio * 1.4 + mouseEdge * 1.2);
+          }
 
           vec4 mvPos = modelViewMatrix * vec4(p, 1.0);
           gl_Position = projectionMatrix * mvPos;
 
-          // Smooth analytical 3D cranial normal for soft grazing-angle crimson holographic rim
-          vec3 approxNormal = normalize(vec3(headNorm.x * 0.72, headNorm.y * 0.62, max(0.42, dome + 0.45)));
-          vec3 viewNormal = normalize(normalMatrix * approxNormal);
-          vec3 viewDir = normalize(-mvPos.xyz);
-          float ndotv = clamp(abs(dot(viewNormal, viewDir)), 0.0, 1.0);
-          vRim = pow(1.0 - ndotv, 2.8) * smoothstep(0.08, 0.34, rawLuma);
-
           vScatter = clamp(scatterMag * 1.4, 0.0, 1.0);
           vVoiceGlow = clamp(uAudio * (0.5 + 0.5 * sin(aUv.y * 16.0 - uTime * 12.0)) + uPulse * 0.35, 0.0, 1.0);
+          vMouseEdge = mouseEdge;
         }
       `,
       fragmentShader: /* glsl */ `
         uniform sampler2D uMap;
+        uniform float uTime;
+        uniform float uAudio;
+        uniform float uPulse;
 
         varying vec2 vUvMapped;
         varying vec2 vUvRaw;
         varying float vScatter;
         varying float vVoiceGlow;
-        varying float vRim;
+        varying float vMouseEdge;
+
+        float hash12(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
 
         void main() {
           if (
@@ -658,12 +665,32 @@ export function CyberHeadScene({
           vec3 texSample = texture2D(uMap, vUvMapped).rgb;
           float rawLuma = dot(texSample, vec3(0.299, 0.587, 0.114));
 
-          // Clean silhouette cutout so black video background disappears completely
-          float edgeMask = 1.0 - smoothstep(0.41, 0.495, length(vUvRaw - 0.5));
-          float alphaMask = smoothstep(0.025, 0.10, rawLuma) * edgeMask;
+          vec2 relUv = vUvRaw - 0.5;
+          float rDist = length(relUv);
+
+          // Multi-scale pixel grid noise breaks up the circular outline while keeping the face intact
+          float nFine = hash12(floor(vUvRaw * 84.0));
+          float nMid = hash12(floor(vUvRaw * 38.0));
+          float nAnim = hash12(floor(vUvRaw * 72.0) + floor(uTime * 8.0) * 0.19);
+          float reactiveEdge = clamp(uAudio * 0.75 + uPulse * 0.65 + vMouseEdge * 0.85, 0.0, 1.4);
+
+          float noisyDist = rDist
+            + (nMid - 0.5) * 0.12
+            + (nFine - 0.5) * 0.08
+            + (nAnim - 0.35) * (0.04 + reactiveEdge * 0.085);
+
+          float baseFade = 1.0 - smoothstep(0.25, 0.475, noisyDist);
+          float pixelDrop = smoothstep(
+            0.0,
+            0.26,
+            baseFade - (1.0 - nFine) * smoothstep(0.26, 0.46, rDist) * (0.55 + reactiveEdge * 0.32)
+          );
+          float edgeMask = rDist <= 0.25 ? 1.0 : pixelDrop;
+
+          float alphaMask = smoothstep(0.02, 0.09, rawLuma) * edgeMask;
           if (alphaMask < 0.03) discard;
 
-          // Crisp 4-tap unsharp mask tuned without blowing out bright highlights
+          // Crisp 4-tap unsharp mask on central face; soft dissolve only on outer circular perimeter
           float dStep = 0.0018;
           vec3 avgNeighbor = (
             texture2D(uMap, clamp(vUvMapped + vec2(dStep, 0.0), 0.0, 1.0)).rgb +
@@ -672,7 +699,7 @@ export function CyberHeadScene({
             texture2D(uMap, clamp(vUvMapped - vec2(0.0, dStep), 0.0, 1.0)).rgb
           ) * 0.25;
 
-          vec3 sharpRgb = clamp(texSample + (texSample - avgNeighbor) * 0.42, 0.0, 1.0);
+          vec3 sharpRgb = clamp(texSample + (texSample - avgNeighbor) * 0.45, 0.0, 1.0);
 
           // Strict anti-pink / anti-magenta guard (zero pink anywhere)
           if (sharpRgb.r > 0.24 && sharpRgb.b > 0.24 && sharpRgb.g < min(sharpRgb.r, sharpRgb.b) * 0.86) {
@@ -684,13 +711,16 @@ export function CyberHeadScene({
             }
           }
 
-          // Matte balanced brightness at rest; luminous crimson glow on grazing 3D rim & shatter
-          vec3 baseCol = sharpRgb * 0.88 + vec3(1.0, 0.12, 0.18) * (vRim * 0.36);
+          // Keep central face sharp; soften outer perimeter pixels slightly as they dissolve
+          float outerSoften = smoothstep(0.27, 0.44, rDist) * 0.72;
+          vec3 edgeSoftRgb = mix(sharpRgb, avgNeighbor * 0.92, outerSoften);
+          vec3 baseCol = edgeSoftRgb * 0.94;
+
           float shatterGlow = smoothstep(0.015, 0.72, vScatter);
           vec3 fractureTint = vec3(1.0, 0.15, 0.20);
           vec3 finalCol = mix(
             baseCol,
-            baseCol * (1.28 + vVoiceGlow * 0.15) + fractureTint * 0.52,
+            baseCol * (1.24 + vVoiceGlow * 0.15) + fractureTint * 0.48,
             shatterGlow
           );
 
@@ -1698,12 +1728,13 @@ export function CyberHeadScene({
         three.rootRig.position.y = floatY;
         three.rootRig.scale.setScalar(zoomScale);
 
-        // Volumetric 4-layer 3D Head Echo Uniforms
+        // Volumetric 4-layer 3D Head Echo & Outer Perimeter Particle Uniforms
         three.headEcho.uniforms.uTime.value = simTime;
         three.headEcho.uniforms.uAudio.value = smoothLevel;
         three.headEcho.uniforms.uVoiceHigh.value = smoothVoiceHigh;
         three.headEcho.uniforms.uPulse.value = pulseRef.current;
         three.headEcho.uniforms.uHover.value = hoverVal;
+        three.headEcho.uniforms.uMouseLocal.value.set(cursorLocalX, cursorLocalY);
 
         // Flanking 3D Glitch Wings Uniforms + Independent Depth Parallax
         const wingStateBoost =
@@ -2027,8 +2058,8 @@ export function CyberHeadScene({
         style={{
           background:
             state === "speaking" || state === "executing"
-              ? "radial-gradient(circle at 50% 42%, rgba(255,30,45,0.16) 0%, rgba(255,30,45,0.03) 36%, rgba(4,4,6,0) 70%)"
-              : "radial-gradient(circle at 50% 42%, rgba(255,30,45,0.09) 0%, rgba(255,30,45,0.02) 34%, rgba(4,4,6,0) 68%)",
+              ? "radial-gradient(ellipse 72% 56% at 50% 44%, rgba(255,30,45,0.12) 0%, rgba(255,30,45,0.025) 40%, rgba(4,4,6,0) 74%)"
+              : "radial-gradient(ellipse 72% 56% at 50% 44%, rgba(255,30,45,0.07) 0%, rgba(255,30,45,0.015) 38%, rgba(4,4,6,0) 72%)",
         }}
       />
 

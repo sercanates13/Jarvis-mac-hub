@@ -12,6 +12,7 @@ export interface VolumetricHeadEchoHandle {
     uTexAspect: { value: number };
     uPlaneAspect: { value: number };
     uPixelRatio: { value: number };
+    uMouseLocal: { value: THREE.Vector2 };
   };
   dispose: () => void;
 }
@@ -90,6 +91,7 @@ export function createVolumetricHeadEcho(
     uTexAspect: { value: 0.78 },
     uPlaneAspect: { value: bustW / bustH },
     uPixelRatio: { value: pixelRatio },
+    uMouseLocal: { value: new THREE.Vector2(0, 0) },
   };
 
   const mat = new THREE.ShaderMaterial({
@@ -110,10 +112,12 @@ export function createVolumetricHeadEcho(
       uniform float uTexAspect;
       uniform float uPlaneAspect;
       uniform float uPixelRatio;
+      uniform vec2 uMouseLocal;
 
       varying float vAlpha;
       varying float vLayer;
       varying float vGlitch;
+      varying float vRimSeed;
 
       vec2 fitAspectUv(vec2 rawUv) {
         vec2 uv = rawUv - 0.5;
@@ -132,6 +136,7 @@ export function createVolumetricHeadEcho(
       void main() {
         vec2 mappedUv = fitAspectUv(aUv);
         vLayer = aLayer.x;
+        vRimSeed = aLayer.y;
 
         if (mappedUv.x < 0.02 || mappedUv.x > 0.98 || mappedUv.y < 0.02 || mappedUv.y > 0.98) {
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -143,10 +148,14 @@ export function createVolumetricHeadEcho(
 
         vec3 texSample = texture2D(uMap, clamp(mappedUv, 0.0, 1.0)).rgb;
         float rawLuma = dot(texSample, vec3(0.299, 0.587, 0.114));
-        float radialMask = 1.0 - smoothstep(0.39, 0.49, length(aUv - 0.5));
-        float mask = smoothstep(0.04, 0.14, rawLuma) * radialMask;
 
-        if (mask < 0.05) {
+        vec2 relUv = aUv - 0.5;
+        float rDist = length(relUv);
+        float outerBand = smoothstep(0.24, 0.44, rDist);
+        float radialFade = 1.0 - smoothstep(0.42, 0.51, rDist + (aLayer.y - 0.5) * 0.08);
+        float mask = smoothstep(0.03, 0.13, rawLuma) * radialFade;
+
+        if (mask < 0.04) {
           gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
           gl_PointSize = 0.0;
           vAlpha = 0.0;
@@ -154,56 +163,69 @@ export function createVolumetricHeadEcho(
           return;
         }
 
-        // Smooth volumetric 3D cranial back-shell strictly behind the front mesh
+        // Smooth volumetric 3D cranial back-shell behind the crisp central face
         vec2 headNorm = (aUv - vec2(0.5, 0.53)) * vec2(1.42, 1.18);
         float r2 = dot(headNorm, headNorm);
-        float dome = pow(max(0.0, 1.0 - min(1.0, r2 * 0.78)), 1.35);
-        float edgeWrap = smoothstep(0.28, 0.50, length(aUv - 0.5)) * 0.22;
-        float frontSurfaceZ = dome * 0.38 - edgeWrap - 0.10;
-        float rearDepth = frontSurfaceZ - (0.14 + aLayer.x * 0.46);
+        float dome = pow(max(0.0, 1.0 - min(1.0, r2 * 0.72)), 1.35);
+        float frontSurfaceZ = dome * 0.28 - 0.10;
+        float rearDepth = frontSurfaceZ - (0.14 + aLayer.x * 0.36);
 
         vec3 p = position;
         p.z = rearDepth;
 
-        // Subtle coherent holographic shimmer on rear layers (stays inside silhouette)
-        float sliceBucket = floor(aUv.y * 24.0);
-        float qClk = floor(uTime * 10.0);
-        float sliceGate = step(0.90 - (uAudio * 0.10 + uPulse * 0.18), hash11(sliceBucket + qClk * 3.1));
-        float sliceShift = (hash11(sliceBucket * 7.3 + qClk) - 0.5) * (0.035 + uAudio * 0.055 + uPulse * 0.09) * sliceGate;
-        p.x += sliceShift * (0.3 + aLayer.x * 0.7);
-        p.z += sin(aUv.y * 10.0 - uTime * 8.0) * (0.015 + uAudio * 0.03);
+        // Cursor field proximity for outer edge particle scatter
+        float dMouse = distance(p.xy, uMouseLocal);
+        float mouseEdgeField = exp(-dMouse * dMouse * 2.1) * uHover;
 
-        // Taper rear cranium slightly inward so nothing spikes out past the face edges
-        p.xy *= 1.0 - aLayer.x * 0.06 + uPulse * 0.04;
+        // Outer circular boundary particles break free radially & drift outward with voice and cursor
+        vec2 outDir = rDist > 0.001 ? relUv / rDist : vec2(0.0, 1.0);
+        float travelCycle = fract(aLayer.y + uTime * (0.22 + uAudio * 0.55 + uPulse * 0.45));
+        float disperseStrength = outerBand * (0.09 + uAudio * 0.28 + uVoiceHigh * 0.14 + uPulse * 0.34 + mouseEdgeField * 0.26);
+        float radialOut = disperseStrength * (0.35 + travelCycle * 1.15);
+
+        p.xy += outDir * radialOut;
+        p.x += (hash11(aLayer.y * 91.3 + floor(uTime * 8.0) * 0.2) - 0.5) * outerBand * (0.035 + uAudio * 0.08 + mouseEdgeField * 0.06);
+        p.y += sin(uTime * 1.8 + aLayer.y * 6.28) * outerBand * 0.03;
+        p.z += (aLayer.y - 0.5) * outerBand * (0.14 + uAudio * 0.22 + mouseEdgeField * 0.18);
+
+        // Keep central back-layers tucked neatly behind the sharp face
+        float centerTaper = mix(0.92 - aLayer.x * 0.05, 1.02 + uAudio * 0.06, outerBand);
+        p.xy *= centerTaper;
 
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
 
         float depthScale = 4.2 / max(1.3, -mv.z);
-        gl_PointSize = clamp((1.35 + (1.0 - aLayer.x) * 0.85 + sliceGate * 0.8) * uPixelRatio * depthScale * 0.62, 1.0, 5.5);
-        vAlpha = mask * (0.28 - aLayer.x * 0.14 + uAudio * 0.11 + sliceGate * 0.18 + uHover * 0.06);
-        vGlitch = sliceGate;
+        float edgeSizeBoost = outerBand * (0.85 + uAudio * 0.95 + mouseEdgeField * 0.8);
+        gl_PointSize = clamp((1.05 + (1.0 - aLayer.x) * 0.55 + edgeSizeBoost) * uPixelRatio * depthScale * 0.58, 1.0, 5.2);
+
+        float edgeFadeCycle = mix(1.0, 1.0 - travelCycle * 0.72, outerBand);
+        float baseVis = mix(0.08 - aLayer.x * 0.04, 0.28 + uAudio * 0.26 + mouseEdgeField * 0.24 + uPulse * 0.22, outerBand);
+        vAlpha = mask * baseVis * edgeFadeCycle;
+        vGlitch = outerBand * clamp(0.25 + uAudio * 0.65 + mouseEdgeField * 0.6 + uPulse * 0.5, 0.0, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
       varying float vAlpha;
       varying float vLayer;
       varying float vGlitch;
+      varying float vRimSeed;
 
       void main() {
         if (vAlpha < 0.02) discard;
-        vec2 c = gl_PointCoord - 0.5;
-        float d = length(c);
-        if (d > 0.5) discard;
+        // Crisp square cyber-pixel profile for dispersed edge particles
+        vec2 c = abs(gl_PointCoord - 0.5);
+        if (max(c.x, c.y) > 0.45) discard;
 
-        float core = smoothstep(0.5, 0.08, d);
-        vec3 deepRed = vec3(0.75, 0.04, 0.09);
-        vec3 crimson = vec3(1.0, 0.12, 0.18);
-        vec3 ember = vec3(1.0, 0.38, 0.22);
+        vec3 deepRed = vec3(0.32, 0.02, 0.04);
+        vec3 crimson = vec3(0.88, 0.08, 0.14);
+        vec3 ember = vec3(1.0, 0.34, 0.18);
+        vec3 platinum = vec3(0.88, 0.92, 0.96);
 
-        vec3 col = mix(crimson, deepRed, vLayer);
-        col = mix(col, ember, vGlitch * 0.72);
-        gl_FragColor = vec4(col, core * clamp(vAlpha, 0.0, 0.65));
+        vec3 col = mix(crimson, deepRed, vLayer * 0.65);
+        col = mix(col, ember, vGlitch * 0.62);
+        col = mix(col, platinum, smoothstep(0.84, 1.0, vRimSeed) * vGlitch * 0.75);
+        gl_FragColor = vec4(col, clamp(vAlpha, 0.0, 0.58));
       }
     `,
   });
@@ -223,8 +245,8 @@ export function createVolumetricHeadEcho(
 }
 
 /**
- * True 3D holographic glitch wings flanking the left & right sides of the cybernetic head.
- * Combines instanced 3D glitch prism slices, 3D volumetric pixel dust, and 3D targeting rails.
+ * Subtle 3D holographic micro-voxel dust flanking the outer left & right margins of the stage.
+ * Preserves the sleek, minimal aesthetic without bulky 3D boxes or targeting rails.
  */
 export function createSide3DGlitchWings(
   isSoftwareGl: boolean,
@@ -241,141 +263,16 @@ export function createSide3DGlitchWings(
     uPixelRatio: { value: pixelRatio },
   };
 
-  // ------------------------------------------------------------------
-  // A. Instanced 3D Glitch Prism Shards (Left & Right Angled Wings)
-  // ------------------------------------------------------------------
-  const shardCount = isSoftwareGl ? 64 : 112;
-  const baseBox = new THREE.BoxGeometry(1, 1, 1);
-  const shardMat = new THREE.ShaderMaterial({
-    uniforms,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
-    vertexShader: /* glsl */ `
-      attribute vec4 aGlitchSeed; // x: phase, y: side (-1/+1), z: laneFreq, w: tintPick
-
-      uniform float uTime;
-      uniform float uAudio;
-      uniform float uVoiceHigh;
-      uniform float uPulse;
-      uniform float uStateBoost;
-
-      varying float vEnergy;
-      varying float vTint;
-      varying float vEdge;
-
-      float hash11(float p) {
-        return fract(sin(p * 127.1 + 19.7) * 43758.5453123);
-      }
-
-      void main() {
-        float energy = clamp(uStateBoost + uAudio * 0.95 + uVoiceHigh * 0.45 + uPulse * 0.9, 0.1, 1.0);
-        float qClk = floor(uTime * (12.0 + energy * 10.0));
-        float burst = step(0.46 - energy * 0.34, hash11(floor(uTime * 2.8) + aGlitchSeed.y * 9.0));
-        float active = step(0.42 - burst * 0.32 - uPulse * 0.3, hash11(qClk * 3.7 + aGlitchSeed.x * 41.0));
-
-        vec3 localPos = position;
-        // Scale to zero when shard drops out (creates crisp digital stutter)
-        localPos *= active;
-
-        // Glitch horizontal X tear & 3D Z pop-out during bursts
-        float tear = (hash11(qClk * 7.1 + aGlitchSeed.x * 23.0) - 0.5) * (0.28 + energy * 0.55) * burst;
-        float zPop = (hash11(qClk * 5.3 + aGlitchSeed.x * 17.0) - 0.35) * (0.24 + energy * 0.35) * burst;
-
-        // Audio-reactive length elongation along X
-        localPos.x *= 1.0 + uAudio * 0.9 + burst * 0.65;
-
-        #ifdef USE_INSTANCING
-          vec4 instPos = instanceMatrix * vec4(localPos, 1.0);
-        #else
-          vec4 instPos = vec4(localPos, 1.0);
-        #endif
-
-        instPos.x += tear * aGlitchSeed.y * 0.5 + sin(uTime * 2.4 + aGlitchSeed.x * 6.28) * 0.025;
-        instPos.z += zPop;
-
-        gl_Position = projectionMatrix * modelViewMatrix * instPos;
-        vEnergy = active * (0.35 + energy * 0.65);
-        vTint = aGlitchSeed.w;
-        vEdge = abs(position.z) + abs(position.y);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying float vEnergy;
-      varying float vTint;
-      varying float vEdge;
-
-      void main() {
-        if (vEnergy < 0.02) discard;
-
-        vec3 crimson = vec3(1.0, 0.11, 0.17);
-        vec3 ember = vec3(1.0, 0.38, 0.18);
-        vec3 platinum = vec3(0.88, 0.91, 0.96);
-
-        vec3 col = mix(crimson, ember, smoothstep(0.45, 0.85, vTint));
-        col = mix(col, platinum, smoothstep(0.86, 1.0, vTint));
-
-        float rim = clamp(0.62 + vEdge * 0.35, 0.5, 1.0);
-        gl_FragColor = vec4(col, clamp(vEnergy * rim * 0.72, 0.0, 0.88));
-      }
-    `,
-  });
-
-  const shardMesh = new THREE.InstancedMesh(baseBox, shardMat, shardCount);
-  shardMesh.frustumCulled = false;
-
-  const seedData = new Float32Array(shardCount * 4);
-  const dummy = new THREE.Object3D();
-
-  for (let i = 0; i < shardCount; i++) {
-    const isLeft = i % 2 === 0;
-    const side = isLeft ? -1 : 1;
-
-    // 3D depth-layered positions wrapping smoothly around the left & right flanks (clear of head silhouette)
-    const xDist = 1.62 + Math.random() * 1.06;
-    const yPos = -0.82 + Math.random() * 2.12;
-    const zPos = -0.78 + Math.random() * 1.32;
-
-    dummy.position.set(side * xDist, yPos, zPos);
-    // Angled inward like curved holographic cockpit wings
-    dummy.rotation.set(
-      (Math.random() - 0.5) * 0.14,
-      side * (-0.34 - Math.random() * 0.25),
-      (Math.random() - 0.5) * 0.05
-    );
-    const w = 0.08 + Math.random() * 0.36;
-    const h = 0.012 + Math.random() * 0.032;
-    const d = 0.015 + Math.random() * 0.055;
-    dummy.scale.set(w, h, d);
-    dummy.updateMatrix();
-    shardMesh.setMatrixAt(i, dummy.matrix);
-
-    seedData[i * 4] = Math.random();
-    seedData[i * 4 + 1] = side;
-    seedData[i * 4 + 2] = 0.5 + Math.random();
-    seedData[i * 4 + 3] = Math.random();
-  }
-  shardMesh.instanceMatrix.needsUpdate = true;
-  shardMesh.computeBoundingSphere();
-  baseBox.setAttribute(
-    "aGlitchSeed",
-    new THREE.InstancedBufferAttribute(seedData, 4)
-  );
-  group.add(shardMesh);
-
-  // ------------------------------------------------------------------
-  // B. 3D Volumetric Glitch Micro-Voxel Dust Cloud on Both Flanks
-  // ------------------------------------------------------------------
-  const dustCount = isSoftwareGl ? 360 : 860;
+  // 3D Volumetric Glitch Micro-Voxel Dust Cloud on Outer Flanks
+  const dustCount = isSoftwareGl ? 280 : 620;
   const dustPos = new Float32Array(dustCount * 3);
   const dustSeed = new Float32Array(dustCount * 4);
 
   for (let i = 0; i < dustCount; i++) {
     const side = i % 2 === 0 ? -1 : 1;
-    const xDist = 1.32 + Math.pow(Math.random(), 0.78) * 1.45;
-    const yPos = -0.95 + Math.random() * 2.3;
-    const zPos = -0.95 + Math.random() * 1.55;
+    const xDist = 1.48 + Math.pow(Math.random(), 0.8) * 1.32;
+    const yPos = -0.88 + Math.random() * 2.15;
+    const zPos = -0.85 + Math.random() * 1.35;
 
     dustPos[i * 3] = side * xDist;
     dustPos[i * 3 + 1] = yPos;
@@ -383,7 +280,7 @@ export function createSide3DGlitchWings(
 
     dustSeed[i * 4] = Math.random();
     dustSeed[i * 4 + 1] = side;
-    dustSeed[i * 4 + 2] = 0.6 + Math.random() * 1.3;
+    dustSeed[i * 4 + 2] = 0.55 + Math.random() * 1.1;
     dustSeed[i * 4 + 3] = Math.random();
   }
 
@@ -414,24 +311,24 @@ export function createSide3DGlitchWings(
       }
 
       void main() {
-        float energy = clamp(uStateBoost + uAudio * 0.9 + uVoiceHigh * 0.4 + uPulse * 0.85, 0.1, 1.0);
-        float qClk = floor(uTime * 15.0);
-        float burst = step(0.5 - energy * 0.32, hash11(floor(uTime * 3.1) + aDustSeed.y * 5.0));
+        float energy = clamp(uStateBoost + uAudio * 0.85 + uVoiceHigh * 0.35 + uPulse * 0.75, 0.08, 1.0);
+        float qClk = floor(uTime * 13.0);
+        float burst = step(0.56 - energy * 0.28, hash11(floor(uTime * 2.8) + aDustSeed.y * 5.0));
 
         vec3 p = position;
-        // Organic Z-axis holographic drift + stepped digital X-jitter
-        p.z += sin(uTime * 1.3 + aDustSeed.x * 6.28) * 0.12;
-        p.y += cos(uTime * 0.9 + aDustSeed.w * 6.28) * 0.04;
-        float rowSnap = (hash11(floor(p.y * 14.0) + qClk) - 0.5) * (0.14 + energy * 0.28) * burst;
+        // Organic Z-axis holographic drift + subtle stepped digital X-jitter
+        p.z += sin(uTime * 1.1 + aDustSeed.x * 6.28) * 0.1;
+        p.y += cos(uTime * 0.8 + aDustSeed.w * 6.28) * 0.035;
+        float rowSnap = (hash11(floor(p.y * 14.0) + qClk) - 0.5) * (0.09 + energy * 0.18) * burst;
         p.x += rowSnap;
 
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
         gl_Position = projectionMatrix * mv;
 
         float depthScale = 4.2 / max(1.1, -mv.z);
-        gl_PointSize = clamp(aDustSeed.z * (1.7 + energy * 1.8) * uPixelRatio * depthScale * 0.65, 1.0, 9.0);
+        gl_PointSize = clamp(aDustSeed.z * (1.45 + energy * 1.35) * uPixelRatio * depthScale * 0.58, 1.0, 6.5);
 
-        vAlpha = (0.18 + energy * 0.45 + burst * 0.25) * step(0.18, hash11(aDustSeed.x * 31.0 + qClk * 0.5));
+        vAlpha = (0.14 + energy * 0.34 + burst * 0.16) * step(0.24, hash11(aDustSeed.x * 31.0 + qClk * 0.5));
         vTint = aDustSeed.w;
       }
     `,
@@ -441,7 +338,7 @@ export function createSide3DGlitchWings(
 
       void main() {
         if (vAlpha < 0.02) discard;
-        // Crisp square cyber-pixel profile instead of blurry circles
+        // Crisp square cyber-pixel profile
         vec2 c = abs(gl_PointCoord - 0.5);
         if (max(c.x, c.y) > 0.46) discard;
 
@@ -451,7 +348,7 @@ export function createSide3DGlitchWings(
 
         vec3 col = mix(crimson, ember, smoothstep(0.55, 0.88, vTint));
         col = mix(col, platinum, smoothstep(0.9, 1.0, vTint));
-        gl_FragColor = vec4(col, clamp(vAlpha, 0.0, 0.8));
+        gl_FragColor = vec4(col, clamp(vAlpha, 0.0, 0.62));
       }
     `,
   });
@@ -460,64 +357,12 @@ export function createSide3DGlitchWings(
   dustPoints.frustumCulled = false;
   group.add(dustPoints);
 
-  // ------------------------------------------------------------------
-  // C. True 3D Depth Targeting Rails & Multi-Plane Framing Brackets
-  // ------------------------------------------------------------------
-  const railVerts: number[] = [];
-  for (const side of [-1, 1]) {
-    for (const zPlane of [-0.42, 0.24]) {
-      const xOuter = side * (zPlane > 0 ? 2.18 : 2.38);
-      const xHook = xOuter - side * 0.24;
-      const yTop = 1.08;
-      const yBot = -0.68;
-
-      // Vertical broken rail
-      railVerts.push(xOuter, yTop, zPlane, xOuter, 0.32, zPlane);
-      railVerts.push(xOuter, 0.08, zPlane, xOuter, yBot, zPlane);
-
-      // Top & bottom angled 3D brackets
-      railVerts.push(xOuter, yTop, zPlane, xHook, yTop, zPlane + 0.08);
-      railVerts.push(xOuter, yBot, zPlane, xHook, yBot, zPlane + 0.08);
-
-      // Depth-connecting struts between front and rear Z planes
-      if (zPlane > 0) {
-        railVerts.push(xOuter, yTop, zPlane, side * 2.38, yTop, -0.42);
-        railVerts.push(xOuter, yBot, zPlane, side * 2.38, yBot, -0.42);
-      }
-
-      // Tick notches along rail
-      for (let t = 0; t < 7; t++) {
-        const ty = yBot + 0.16 + t * 0.24;
-        const tickW = t % 2 === 0 ? 0.11 : 0.055;
-        railVerts.push(xOuter, ty, zPlane, xOuter - side * tickW, ty, zPlane);
-      }
-    }
-  }
-
-  const railGeo = new THREE.BufferGeometry();
-  railGeo.setAttribute(
-    "position",
-    new THREE.BufferAttribute(new Float32Array(railVerts), 3)
-  );
-  const railMat = new THREE.LineBasicMaterial({
-    color: 0xff1e2d,
-    transparent: true,
-    opacity: 0.34,
-  });
-  const railLines = new THREE.LineSegments(railGeo, railMat);
-  railLines.frustumCulled = false;
-  group.add(railLines);
-
   return {
     group,
     uniforms,
     dispose: () => {
-      baseBox.dispose();
-      shardMat.dispose();
       dustGeo.dispose();
       dustMat.dispose();
-      railGeo.dispose();
-      railMat.dispose();
     },
   };
 }
