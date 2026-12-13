@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS Cybernetic HUD",
+  "description": "Futuristic cyberpunk HUD assistant with Gemini Live cyber-voice synthesis, optical hand tracking, and local macOS bridge.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

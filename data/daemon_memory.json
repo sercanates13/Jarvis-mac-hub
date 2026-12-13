@@ -1,0 +1,18 @@
+[
+  {
+    "id": "seed-demo-1",
+    "text": "DÆMON canlı demo ekran kaydı için sesli komut ve parmak şıklatma testi yap",
+    "category": "task",
+    "priority": "high",
+    "done": false,
+    "createdAt": "2026-12-09T12:30:14.757Z"
+  },
+  {
+    "id": "seed-note-1",
+    "text": "MacBook Pro M2 Air Mouse köprüsü: python3 daemon_mac_agent.py",
+    "category": "note",
+    "priority": "normal",
+    "done": false,
+    "createdAt": "2026-12-09T12:30:14.758Z"
+  }
+]
